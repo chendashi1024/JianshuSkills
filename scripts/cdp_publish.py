@@ -1,7 +1,7 @@
 """
-基于 CDP 的掘金文章发布器。
+基于 CDP 的简书文章发布器。
 
-通过 Chrome DevTools Protocol 连接 Chrome 实例，自动化在掘金发布文章。
+通过 Chrome DevTools Protocol 连接 Chrome 实例，自动化在简书发布文章。
 
 CLI 用法:
     python cdp_publish.py [--host HOST] [--port PORT] check-login [--headless] [--account NAME] [--reuse-existing-tab]
@@ -19,9 +19,9 @@ CLI 用法:
     python cdp_publish.py set-default-account NAME
 
 Library 用法:
-    from cdp_publish import JuejinPublisher
+    from cdp_publish import JianshuPublisher
 
-    publisher = JuejinPublisher()
+    publisher = JianshuPublisher()
     publisher.connect()
     publisher.check_login()
     publisher.publish(
@@ -63,29 +63,30 @@ from run_lock import SingleInstanceError, single_instance
 CDP_HOST = "127.0.0.1"
 CDP_PORT = 9222
 
-# 掘金 URL
-JUEJIN_EDITOR_URL = "https://juejin.cn/editor/drafts/new"
-JUEJIN_HOME_URL = "https://juejin.cn"
+# 简书 URL
+JIANSHU_WRITER_URL = "https://www.jianshu.com/writer"
+JIANSHU_HOME_URL = "https://www.jianshu.com"
 
-# 掘金编辑器 DOM 选择器
+# 简书编辑器 DOM 选择器
 SELECTORS = {
     # 标题输入框 - input
-    "title_input": 'input[placeholder*="标题"]',
-    "title_input_alt": 'input.title-input',
-    # 正文编辑器 - CodeMirror
-    "codemirror": '.CodeMirror',
-    "bytemd": '.bytemd',
-    # 图片上传 - file input
-    "upload_input": 'input[type="file"]',
-    "upload_input_alt": 'input[type="file"][multiple]',
+    "title_input": 'input._24i7u',
+    "title_input_alt": 'input[type="text"]',
+    # 正文编辑器 - textarea
+    "content_textarea": 'textarea#arthur-editor',
+    "content_textarea_alt": 'textarea._3swFR.source',
+    # 图片上传按钮
+    "image_upload_button": 'a.fa-picture-o',
+    # 图片上传 - file input (点击按钮后动态创建)
+    "upload_input": 'input#kalamu-upload-image',
+    "upload_input_alt": 'input[type="file"]',
     # 发布按钮
-    "publish_button_text": "发布",
-    "confirm_publish_button_text": "确定并发布",
+    "publish_button_text": "发布文章",
 }
 
 # 时间参数
-PAGE_LOAD_WAIT = 6  # 导航后等待秒数 (掘金页面加载较慢)
-UPLOAD_WAIT = 6  # 图片上传后等待秒数
+PAGE_LOAD_WAIT = 5  # 导航后等待秒数
+UPLOAD_WAIT = 3  # 图片上传后等待秒数
 ACTION_INTERVAL = 1  # 操作间隔秒数
 PUBLISH_DIALOG_WAIT = 2  # 点击发布后等待弹窗秒数
 PUBLISH_COMPLETE_WAIT = 3  # 点击确定后等待发布完成秒数
@@ -124,8 +125,8 @@ class CDPError(Exception):
     """CDP 通信错误。"""
 
 
-class JuejinPublisher:
-    """通过 CDP 自动化发布掘金文章。"""
+class JianshuPublisher:
+    """通过 CDP 自动化发布简书文章。"""
 
     def __init__(
         self,
@@ -298,7 +299,7 @@ class JuejinPublisher:
 
         # 创建新标签页
         resp = requests.put(
-            f"http://{self.host}:{self.port}/json/new?{JUEJIN_EDITOR_URL}",
+            f"http://{self.host}:{self.port}/json/new?{JIANSHU_WRITER_URL}",
             timeout=5,
         )
         if resp.ok:
@@ -420,25 +421,25 @@ class JuejinPublisher:
 
     def check_login(self) -> bool:
         """
-        导航到掘金写文章页，检测登录状态。
-        多重策略：URL 重定向检测 → 编辑器元素检测 → #js-initialData 检测。
+        导航到简书写文章页，检测登录状态。
+        检测策略：URL 重定向检测 → 编辑器元素检测。
         返回 True 表示已登录。
         """
-        scope = "juejin"
+        scope = "jianshu"
         cached_status = self._get_cached_login_status(scope)
         if cached_status is not None:
             if cached_status:
                 print("[cdp_publish] 登录已确认（缓存）。")
             return cached_status
 
-        self._navigate(JUEJIN_EDITOR_URL)
+        self._navigate(JIANSHU_WRITER_URL)
         self._sleep(3, minimum_seconds=2.0)
 
         current_url = self._evaluate("window.location.href")
         print(f"[cdp_publish] 当前 URL: {current_url}")
 
         # 策略1: URL 被重定向到登录页
-        if isinstance(current_url, str) and ("login" in current_url.lower() or "signin" in current_url.lower()):
+        if isinstance(current_url, str) and ("sign_in" in current_url or "login" in current_url.lower()):
             self._set_login_cache(scope, logged_in=False)
             print("\n[cdp_publish] 未登录（URL 重定向到登录页）。\n")
             return False
@@ -446,12 +447,13 @@ class JuejinPublisher:
         # 策略2: 检查页面上是否存在编辑器元素（只有登录后才会渲染）
         has_editor = self._evaluate("""
             (() => {
-                if (document.querySelector('textarea[placeholder*="请输入标题"]')) return true;
-                if (document.querySelector('textarea.Input')) return true;
-                if (document.querySelector('.public-DraftEditor-content')) return true;
-                var buttons = document.querySelectorAll('button');
-                for (var i = 0; i < buttons.length; i++) {
-                    if (buttons[i].textContent.trim() === '发布') return true;
+                // 检查���书编辑器
+                if (document.querySelector('textarea#arthur-editor')) return true;
+                if (document.querySelector('textarea._3swFR.source')) return true;
+                // 检查发布按钮
+                var links = document.querySelectorAll('a');
+                for (var i = 0; i < links.length; i++) {
+                    if (links[i].textContent.trim() === '发布文章') return true;
                 }
                 return false;
             })()
@@ -488,7 +490,7 @@ class JuejinPublisher:
             return True
 
         # 策略4: URL 仍在写文章页，再等一下重试编辑器检测
-        if isinstance(current_url, str) and "juejin.cn/editor" in current_url:
+        if isinstance(current_url, str) and "jianshu.com/writer" in current_url:
             self._sleep(3, minimum_seconds=2.0)
             has_editor_retry = self._evaluate("""
                 (() => {
@@ -503,28 +505,28 @@ class JuejinPublisher:
                 return True
 
         self._set_login_cache(scope, logged_in=False)
-        print("\n[cdp_publish] 未登录。请在 Chrome 窗口中登录掘金后重试。\n")
+        print("\n[cdp_publish] 未登录。请在 Chrome 窗口中登录简书后重试。\n")
         return False
 
-    def clear_cookies(self, domain: str = ".juejin.cn"):
+    def clear_cookies(self, domain: str = ".jianshu.com"):
         """清除指定域名的所有 Cookie，用于切换账号。"""
         print(f"[cdp_publish] 正在清除 {domain} 的 Cookie...")
         self._send("Network.enable")
         self._send("Network.clearBrowserCookies")
         self._send("Storage.clearDataForOrigin", {
-            "origin": "https://www.juejin.cn",
+            "origin": "https://www.jianshu.com",
             "storageTypes": "cookies,local_storage,session_storage",
         })
         self._send("Storage.clearDataForOrigin", {
-            "origin": "https://zhuanlan.juejin.cn",
+            "origin": "https://zhuanlan.jianshu.com",
             "storageTypes": "cookies,local_storage,session_storage",
         })
         self._clear_login_cache()
         print("[cdp_publish] Cookie 和存储已清除。")
 
     def open_login_page(self):
-        """导航到掘金登录页面。"""
-        self._navigate("https://juejin.cn/login")
+        """导航到简书登录页面。"""
+        self._navigate("https://jianshu.com/sign_in")
         self._sleep(2, minimum_seconds=1.0)
         self._clear_login_cache()
         print("\n[cdp_publish] 登录页面已打开。请在 Chrome 窗口中完成登录。\n")
@@ -534,7 +536,7 @@ class JuejinPublisher:
     # ------------------------------------------------------------------
 
     def _fill_title(self, title: str):
-        """填写文章标题（掘金使用 input）。"""
+        """填写文章标题（简书使用 input）。"""
         print(f"[cdp_publish] 正在设置标题: {title[:40]}...")
         self._sleep(ACTION_INTERVAL, minimum_seconds=0.25)
 
@@ -560,24 +562,26 @@ class JuejinPublisher:
         raise CDPError("找不到标题输入框。")
 
     def _fill_content(self, content: str):
-        """填写文章正文（掘金使用 CodeMirror 编辑器）。"""
+        """填写文章正文（简书使用 textarea）。"""
         print(f"[cdp_publish] 正在设置正文 ({len(content)} 字符)...")
         self._sleep(ACTION_INTERVAL, minimum_seconds=0.25)
 
-        # 掘金使用 CodeMirror，需要通过 CodeMirror 实例的 setValue 方法
-        for selector in (SELECTORS["codemirror"], SELECTORS["bytemd"]):
+        # 简书使用简单的 textarea
+        for selector in (SELECTORS["content_textarea"], SELECTORS["content_textarea_alt"]):
             found = self._evaluate(f"!!document.querySelector('{selector}')")
             if found:
                 # 转义内容中的特殊字符
                 escaped = content.replace('\\', '\\\\').replace('`', '\\`').replace('$', '\\$')
                 js_code = f"""
                     (function() {{
-                        var cm = document.querySelector('.CodeMirror');
-                        if (!cm || !cm.CodeMirror) {{
+                        var textarea = document.querySelector('{selector}');
+                        if (!textarea) {{
                             return false;
                         }}
-                        var cmInstance = cm.CodeMirror;
-                        cmInstance.setValue(`{escaped}`);
+                        textarea.focus();
+                        textarea.value = `{escaped}`;
+                        textarea.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        textarea.dispatchEvent(new Event('change', {{ bubbles: true }}));
                         return true;
                     }})();
                 """
@@ -586,16 +590,35 @@ class JuejinPublisher:
                     print("[cdp_publish] 正文已设置。")
                     return
 
-        raise CDPError("找不到 CodeMirror 编辑器。")
+        raise CDPError("找不到正文编辑器。")
 
     def _upload_images(self, image_paths: list[str]):
-        """通过 file input 上传图片。"""
+        """通过 file input 上传图片（简书需要先点击图片按钮）。"""
         if not image_paths:
             print("[cdp_publish] 没有图片需要上传，跳过。")
             return
 
         normalized = [p.replace("\\", "/") for p in image_paths]
         print(f"[cdp_publish] 正在上传 {len(image_paths)} 张图片...")
+
+        # 简书需要先点击图片按钮来创建 file input
+        print("[cdp_publish] 点击图片上传按钮...")
+        clicked = self._evaluate(f"""
+            (function() {{
+                var btn = document.querySelector('{SELECTORS["image_upload_button"]}');
+                if (btn) {{
+                    btn.click();
+                    return true;
+                }}
+                return false;
+            }})();
+        """)
+
+        if not clicked:
+            raise CDPError("找不到图片上传按钮。")
+
+        # 等待 file input 创建
+        self._sleep(0.5, minimum_seconds=0.3)
 
         self._send("DOM.enable")
         doc = self._send("DOM.getDocument")
@@ -622,27 +645,20 @@ class JuejinPublisher:
         print("[cdp_publish] 图片已上传，等待处理...")
         self._sleep(UPLOAD_WAIT, minimum_seconds=2.0)
 
-    def _click_publish(self, category: str = "人工智能", tags: list[str] = None):
+    def _click_publish(self):
         """
-        点击发布按钮（掘金需要多步：点"发布" → 填写分类和标�� → 点"确定并发布"）。
-
-        Args:
-            category: 文章分类，默认"人工智能"
-            tags: 文章标签列表，默认["程序员"]
+        点击发布按钮（简书只需点击"发布文章"链接）。
         """
-        if tags is None:
-            tags = ["程序员"]
-
         print("[cdp_publish] 正在点击发布按钮...")
         self._sleep(ACTION_INTERVAL, minimum_seconds=0.25)
 
-        # 第一步：点击"发布"按钮
+        # 点击"发布文章"链接
         btn_text = SELECTORS["publish_button_text"]
         js_click_publish = f"""
             (function() {{
-                var buttons = Array.from(document.querySelectorAll('button'));
-                var publishBtn = buttons.find(function(btn) {{
-                    return btn.textContent.trim() === '{btn_text}';
+                var links = Array.from(document.querySelectorAll('a'));
+                var publishBtn = links.find(function(link) {{
+                    return link.textContent.trim() === '{btn_text}';
                 }});
                 if (!publishBtn) return false;
                 publishBtn.click();
@@ -653,144 +669,35 @@ class JuejinPublisher:
         if not success:
             raise CDPError("找不到发布按钮。")
 
-        print("[cdp_publish] 发布按钮已点击，等待弹窗...")
-        self._sleep(PUBLISH_DIALOG_WAIT, minimum_seconds=1.5)
-
-        # 第二步：选择分类
-        print(f"[cdp_publish] 选择分类: {category}")
-        js_select_category = f"""
-            (function() {{
-                // 查找分类选项 - 使用 innerText 匹配
-                var items = Array.from(document.querySelectorAll('div.item'));
-                var categoryEl = items.find(function(el) {{
-                    return el.innerText && el.innerText.trim() === '{category}';
-                }});
-                if (categoryEl) {{
-                    categoryEl.click();
-                    return true;
-                }}
-                return false;
-            }})();
-        """
-        cat_success = self._evaluate(js_select_category)
-        if cat_success:
-            print(f"[cdp_publish] 分类已选择: {category}")
-        else:
-            print(f"[cdp_publish] 警告: 未找到分类 '{category}'")
-        self._sleep(0.5, minimum_seconds=0.3)
-
-        # 第三步：添加标签
-        for tag in tags:
-            print(f"[cdp_publish] 添加标签: {tag}")
-            # 先输入标签 - 使用 byte-select__input
-            js_input_tag = f"""
-                (function() {{
-                    // 查找标签输入框 - byte-select__input (第一个)
-                    var inputs = Array.from(document.querySelectorAll('input.byte-select__input'));
-                    var tagInput = inputs[0];
-                    if (!tagInput) return false;
-
-                    tagInput.focus();
-                    var nativeSetter = Object.getOwnPropertyDescriptor(
-                        window.HTMLInputElement.prototype, 'value'
-                    ).set;
-                    nativeSetter.call(tagInput, '{tag}');
-                    tagInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    tagInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    return true;
-                }})();
-            """
-            input_success = self._evaluate(js_input_tag)
-            if not input_success:
-                print(f"[cdp_publish] 警告: 未找到标签输入框")
-                continue
-
-            # 等待下拉列表出现
-            self._sleep(0.8, minimum_seconds=0.5)
-
-            # 点击下拉列表中的标签选项
-            js_click_tag = f"""
-                (function() {{
-                    // 查找下拉列表中的标签选项 - 使用 byte-select-option
-                    var options = Array.from(document.querySelectorAll('li.byte-select-option'));
-                    var tagItem = options.find(function(el) {{
-                        var text = el.textContent || '';
-                        return text.trim() === '{tag}' && el.offsetParent !== null;
-                    }});
-                    if (tagItem) {{
-                        tagItem.click();
-                        return true;
-                    }}
-                    return false;
-                }})();
-            """
-            click_success = self._evaluate(js_click_tag)
-            if click_success:
-                print(f"[cdp_publish] 标签已添加: {tag}")
-            else:
-                print(f"[cdp_publish] 警告: 未找到标签选项 '{tag}'")
-            self._sleep(0.5, minimum_seconds=0.3)
-
-        # 第四步：点击"确定并发布"按钮
-        print("[cdp_publish] 点击确定并发布...")
-        self._sleep(0.5, minimum_seconds=0.3)
-
-        confirm_text = SELECTORS["confirm_publish_button_text"]
-        js_click_confirm = f"""
-            (function() {{
-                var buttons = Array.from(document.querySelectorAll('button'));
-                var confirmBtn = buttons.find(function(btn) {{
-                    return btn.textContent.trim() === '{confirm_text}';
-                }});
-                if (!confirmBtn) return false;
-                confirmBtn.click();
-                return true;
-            }})();
-        """
-        success = self._evaluate(js_click_confirm)
-        if not success:
-            print("[cdp_publish] 警告：找不到确定并发布按钮，可能需要手动完成。")
-        else:
-            print("[cdp_publish] 确定并发布按钮已点击。")
-
-        print("[cdp_publish] 等待发布完成...")
+        print("[cdp_publish] 发布按钮已点击。")
         self._sleep(PUBLISH_COMPLETE_WAIT, minimum_seconds=2.0)
         return None
-
-    # ------------------------------------------------------------------
-    # 主发布流程
-    # ------------------------------------------------------------------
 
     def publish(
         self,
         title: str,
         content: str,
         image_paths: list[str] | None = None,
-        category: str = "人工智能",
-        tags: list[str] | None = None,
     ):
         """
         执行完整的发布流程：
-        1. 确保在掘金写文章页
+        1. 确保在简书写文章��
         2. 填写标题
         3. 填写正文
         4. 可选上传图片
-        5. 点击发布并填写分类、标签
 
         Args:
             title: 文章标题
             content: 文章内容(Markdown格式)
             image_paths: 可选的图片路径列表
-            category: 文章分类，默认"人工智能"
-            tags: 文章标签列表，默认["程序员"]
         """
         if not self.ws:
             raise CDPError("未连接。请先调用 connect()。")
 
         # 检查当前是否已在写文章页，避免重复导航刷新页面
         current_url = self._evaluate("window.location.href") or ""
-        if "juejin.cn/editor" not in current_url:
-            self._navigate(JUEJIN_EDITOR_URL)
+        if "jianshu.com/writer" not in current_url:
+            self._navigate(JIANSHU_WRITER_URL)
             self._sleep(3, minimum_seconds=2.0)
         else:
             # 已在写文章页，等待页面就绪
@@ -802,7 +709,7 @@ class JuejinPublisher:
         if image_paths:
             self._upload_images(image_paths)
 
-        print("\n[cdp_publish] 内容已填写完成。\n")
+        print("\n[cdp_publish] 内容已填写完���。\n")
 
 
 # ---------------------------------------------------------------------------
@@ -813,7 +720,7 @@ def main():
     import argparse
     from chrome_launcher import ensure_chrome, restart_chrome
 
-    parser = argparse.ArgumentParser(description="掘金 CDP 文章发布器")
+    parser = argparse.ArgumentParser(description="简书 CDP 文章发布器")
     parser.add_argument("--host", default=CDP_HOST, help=f"CDP 主机 (默认: {CDP_HOST})")
     parser.add_argument("--port", type=int, default=CDP_PORT, help=f"CDP 端口 (默认: {CDP_PORT})")
     parser.add_argument("--headless", action="store_true", help="无头模式（无浏览器窗口）")
@@ -946,7 +853,7 @@ def main():
     if reuse_existing_tab:
         print("[cdp_publish] 标签页模式: 优先复用已有标签页。")
 
-    publisher = ZhihuPublisher(
+    publisher = JianshuPublisher(
         host=host, port=port,
         timing_jitter=timing_jitter,
         account_name=cache_account_name,
@@ -981,7 +888,7 @@ def main():
 
         elif args.command == "click-publish":
             publisher.connect(
-                target_url_prefix="https://zhuanlan.juejin.cn",
+                target_url_prefix="https://zhuanlan.jianshu.com",
                 reuse_existing_tab=reuse_existing_tab,
             )
             publisher._click_publish()
